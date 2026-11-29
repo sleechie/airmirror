@@ -21,7 +21,7 @@ from pyatv.protocols.raop.protocols import TimingServer
 from pyatv.support.http import decode_bplist_from_body, http_connect
 from pyatv.support.rtsp import RtspSession
 
-from . import __version__, capture, protocol
+from . import __version__, audio, capture, protocol
 from .receivers import Receiver
 from .telemetry import Telemetry, telemetry_path
 
@@ -41,6 +41,21 @@ class MirrorOptions:
     test_pattern: bool = False
     latency_ms: int = 90
     debug: bool = False
+    audio: bool = True
+    audio_codec: str = "auto"  # auto (from the receiver's audioFormats), pcm or alac
+    audio_delay_ms: int = 0  # play audio this much later, to line it up with video
+
+
+SETTINGS_KEYS = ("audio", "audio_codec", "audio_delay_ms")
+
+
+def options_from_settings(**overrides) -> MirrorOptions:
+    """MirrorOptions with config.json's audio keys applied, then any explicit overrides."""
+    from .receivers import load_settings
+
+    settings = load_settings()
+    fields = {k: settings[k] for k in SETTINGS_KEYS if k in settings}
+    return MirrorOptions(**{**fields, **{k: v for k, v in overrides.items() if v is not None}})
 
 
 class NotPaired(RuntimeError):
@@ -49,8 +64,10 @@ class NotPaired(RuntimeError):
 
 class MirrorSession:
     def __init__(self, receiver: Receiver, width: int, height: int, latency_ms: int = 90,
-                 telemetry: Telemetry | None = None) -> None:
+                 telemetry: Telemetry | None = None, options: MirrorOptions | None = None) -> None:
         self.receiver = receiver
+        self.options = options or MirrorOptions()
+        self.audio: audio.AudioStream | None = None
         self.telemetry = telemetry
         self.width, self.height, self.latency_ms = width, height, latency_ms
         self.stream_id = random.getrandbits(63)
@@ -101,6 +118,24 @@ class MirrorSession:
             await self._rtsp.record()
         self._tasks = [asyncio.ensure_future(self._feedback()), asyncio.ensure_future(self._heartbeat())]
         log.info("Mirroring to %s (%s), data port %s", self.receiver.name, ip, stream["dataPort"])
+        if self.options.audio:
+            await self._start_audio(ip, resp.get("info"))
+
+    async def _start_audio(self, ip: str, info: dict | None) -> None:
+        """Add the system-audio stream. Any failure leaves video mirroring untouched."""
+        stream = None
+        try:
+            stream = audio.AudioStream(self._rtsp, ip, latency_ms=self.latency_ms, codec=self.options.audio_codec,
+                                       delay_ms=self.options.audio_delay_ms, info=info, telemetry=self.telemetry)
+            await asyncio.wait_for(stream.start(), 5)
+        except Exception as exc:
+            log.warning("No audio, mirroring video only: %s", exc or type(exc).__name__)
+            if self.telemetry:
+                self.telemetry.event("audio_failed", error=str(exc) or type(exc).__name__)
+            if stream:
+                await stream.stop()
+            return
+        self.audio = stream
 
     async def send(self, au: list) -> bool:
         """Send one access unit. Returns False if it carried no picture."""
@@ -140,6 +175,8 @@ class MirrorSession:
     async def stop(self) -> None:
         for task in self._tasks:
             task.cancel()
+        if self.audio:
+            await self.audio.stop()
         try:
             await asyncio.wait_for(self._rtsp.exchange("TEARDOWN"), 2)
         except Exception:
@@ -171,8 +208,8 @@ async def mirror(
     if options.debug:
         log.info("Debug telemetry on: %s", telemetry_path())
         telemetry.event("start", receiver=receiver.name, encoder=encoder, width=options.width,
-                        height=options.height, fps=options.fps, bitrate=options.bitrate)
-    session = MirrorSession(receiver, options.width, options.height, options.latency_ms, telemetry)
+                        height=options.height, fps=options.fps, bitrate=options.bitrate, audio=options.audio)
+    session = MirrorSession(receiver, options.width, options.height, options.latency_ms, telemetry, options)
     await session.start()
     cmd = capture.ffmpeg_command(ffmpeg, encoder, width=options.width, height=options.height, fps=options.fps,
                                  bitrate=options.bitrate, monitor=options.monitor, test_pattern=options.test_pattern,

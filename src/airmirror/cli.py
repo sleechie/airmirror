@@ -7,7 +7,7 @@ import logging
 import sys
 
 from . import __version__, receivers, telemetry
-from .session import MirrorOptions, mirror
+from .session import mirror, options_from_settings
 
 
 def _receiver_table(found) -> str:
@@ -53,9 +53,11 @@ async def cmd_pair(args) -> int:
 
 async def cmd_mirror(args) -> int:
     target = receivers.choose(await receivers.discover(args.timeout), args.receiver)
-    options = MirrorOptions(width=args.width, height=args.height, fps=args.fps, bitrate=args.bitrate,
-                            monitor=args.monitor, encoder=args.encoder, test_pattern=args.test,
-                            debug=args.debug or telemetry.debug_enabled())
+    options = options_from_settings(width=args.width, height=args.height, fps=args.fps, bitrate=args.bitrate,
+                                    monitor=args.monitor, encoder=args.encoder, test_pattern=args.test,
+                                    debug=args.debug or telemetry.debug_enabled(),
+                                    audio=False if args.no_audio else None, audio_codec=args.audio_codec,
+                                    audio_delay_ms=args.audio_delay)
     print(f"Mirroring to {target.name}. Press Ctrl+C to stop.")
     await mirror(target, options, duration=args.seconds)
     return 0
@@ -100,6 +102,9 @@ def build_parser() -> argparse.ArgumentParser:
     m.add_argument("--seconds", type=float, default=0, help="stop after N seconds")
     m.add_argument("--test", action="store_true", help="send a test pattern instead of the screen")
     m.add_argument("--debug", action="store_true", help="write per-second pipeline stats to telemetry.jsonl")
+    m.add_argument("--no-audio", action="store_true", help="video only: don't send the PC's sound to the TV")
+    m.add_argument("--audio-codec", choices=["auto", "pcm", "alac"], help="audio format (default auto)")
+    m.add_argument("--audio-delay", type=int, metavar="MS", help="delay audio by MS to line it up with video")
     m.set_defaults(func=cmd_mirror)
 
     sub.add_parser("tray", help="run the tray icon (click to start/stop)").set_defaults(func=cmd_tray)

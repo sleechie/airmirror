@@ -10,7 +10,7 @@ import pystray
 from PIL import Image
 
 from . import logo, receivers, telemetry, windows
-from .session import MirrorOptions, NotPaired, mirror
+from .session import NotPaired, mirror, options_from_settings
 
 log = logging.getLogger(__name__)
 
@@ -87,7 +87,7 @@ class TrayApp:
         self.stop_event = asyncio.Event()
         self.set_state(BUSY, f"Connecting to {tv.name}…")
         try:
-            await mirror(tv, MirrorOptions(debug=telemetry.debug_enabled()), self.stop_event,
+            await mirror(tv, options_from_settings(debug=telemetry.debug_enabled()), self.stop_event,
                          on_status=lambda s: s == "mirroring" and self.set_state(LIVE, f"Mirroring to {tv.name}"))
         except NotPaired:
             self.notify(f"{tv.name} forgot this PC. Pick it again to re-pair.")

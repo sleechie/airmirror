@@ -49,12 +49,15 @@ class Telemetry:
         self._progress: dict[str, str] = {}
         self._black: list[float] = []
         self._last_frame: float | None = None
+        self._audio = False
+        self._audio_resyncs = 0
         self._reset(time.monotonic())
 
     def _reset(self, now: float) -> None:
         self._window = now
         self._frames = self._bytes = self._idr = 0
         self._drain_max = self._drain_sum = self._gap_max = 0.0
+        self._audio_packets = self._audio_bytes = self._audio_errors = self._audio_rtx = 0
 
     # ----- inputs -----
     def frame(self, nbytes: int, idr: bool, drain_s: float) -> None:
@@ -67,6 +70,22 @@ class Telemetry:
         self._idr += idr
         self._drain_max = max(self._drain_max, drain_s)
         self._drain_sum += drain_s
+
+    def audio_started(self) -> None:
+        self._audio = True
+
+    def audio_packet(self, nbytes: int) -> None:
+        self._audio_packets += 1
+        self._audio_bytes += nbytes
+
+    def audio_error(self) -> None:
+        self._audio_errors += 1
+
+    def audio_retransmit(self, count: int) -> None:
+        self._audio_rtx += count
+
+    def audio_resyncs(self, total: int) -> None:
+        self._audio_resyncs = total
 
     def stderr_line(self, line: str) -> None:
         line = line.rstrip()
@@ -108,6 +127,10 @@ class Telemetry:
         for key, name in PROGRESS_KEYS.items():
             if key in self._progress:
                 record[name] = self._progress[key]
+        if self._audio:
+            record.update(audio_pps=round(self._audio_packets / elapsed, 1),
+                          audio_kbps=round(self._audio_bytes * 8 / elapsed / 1000), audio_err=self._audio_errors,
+                          audio_rtx=self._audio_rtx, audio_resyncs=self._audio_resyncs)
         self._black = []
         self._reset(now)
         if self._file:
