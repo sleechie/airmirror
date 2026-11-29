@@ -23,6 +23,7 @@ from pyatv.support.rtsp import RtspSession
 
 from . import __version__, capture, protocol
 from .receivers import Receiver
+from .telemetry import Telemetry, telemetry_path
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +40,7 @@ class MirrorOptions:
     encoder: str = "auto"
     test_pattern: bool = False
     latency_ms: int = 90
+    debug: bool = False
 
 
 class NotPaired(RuntimeError):
@@ -46,8 +48,10 @@ class NotPaired(RuntimeError):
 
 
 class MirrorSession:
-    def __init__(self, receiver: Receiver, width: int, height: int, latency_ms: int = 90) -> None:
+    def __init__(self, receiver: Receiver, width: int, height: int, latency_ms: int = 90,
+                 telemetry: Telemetry | None = None) -> None:
         self.receiver = receiver
+        self.telemetry = telemetry
         self.width, self.height, self.latency_ms = width, height, latency_ms
         self.stream_id = random.getrandbits(63)
         self._sealer: protocol.FrameSealer | None = None
@@ -109,8 +113,12 @@ class MirrorSession:
         if not self._codec or not any(capture.nal_type(n) in capture.VCL for n in vcl):
             return False
         idr = any(capture.nal_type(n) == capture.NAL_IDR for n in vcl)
-        self._writer.write(self._sealer.seal(vcl, idr, ts))
-        await self._writer.drain()
+        packet = self._sealer.seal(vcl, idr, ts)
+        self._writer.write(packet)
+        started = time.monotonic()
+        await self._writer.drain()  # blocks when the TV or Wi-Fi can't keep up
+        if self.telemetry:
+            self.telemetry.frame(len(packet), idr, time.monotonic() - started)
         return True
 
     async def _feedback(self) -> None:
@@ -120,6 +128,8 @@ class MirrorSession:
                 await self._rtsp.exchange("POST", uri="/feedback")
             except Exception as exc:  # the data connection reports real failures
                 log.debug("feedback failed: %s", exc)
+                if self.telemetry:
+                    self.telemetry.event("feedback_failed", error=str(exc))
 
     async def _heartbeat(self) -> None:
         while True:
@@ -157,10 +167,17 @@ async def mirror(
     ffmpeg = capture.find_ffmpeg()
     encoder = capture.pick_encoder(ffmpeg, options.encoder)
     log.info("Encoder: %s", encoder)
-    session = MirrorSession(receiver, options.width, options.height, options.latency_ms)
+    telemetry = Telemetry(telemetry_path() if options.debug else None, options.fps)
+    if options.debug:
+        log.info("Debug telemetry on: %s", telemetry_path())
+        telemetry.event("start", receiver=receiver.name, encoder=encoder, width=options.width,
+                        height=options.height, fps=options.fps, bitrate=options.bitrate)
+    session = MirrorSession(receiver, options.width, options.height, options.latency_ms, telemetry)
     await session.start()
     cmd = capture.ffmpeg_command(ffmpeg, encoder, width=options.width, height=options.height, fps=options.fps,
-                                 bitrate=options.bitrate, monitor=options.monitor, test_pattern=options.test_pattern)
+                                 bitrate=options.bitrate, monitor=options.monitor, test_pattern=options.test_pattern,
+                                 debug=options.debug)
+    log.debug("ffmpeg: %s", " ".join(cmd))
     proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
                                                 **capture.NO_WINDOW)
     stop = stop or asyncio.Event()
@@ -178,6 +195,17 @@ async def mirror(
             if deadline and time.monotonic() > deadline:
                 return
 
+    async def read_stderr() -> None:
+        # Always drain FFmpeg's stderr: an unread pipe fills up and freezes the encoder mid-stream.
+        while line := await proc.stderr.readline():
+            telemetry.stderr_line(line.decode(errors="replace"))
+
+    async def report() -> None:
+        while True:
+            await asyncio.sleep(1)
+            telemetry.tick()
+
+    helpers = [asyncio.ensure_future(read_stderr()), asyncio.ensure_future(report())]
     pump_task = asyncio.ensure_future(pump())
     stop_task = asyncio.ensure_future(stop.wait())
     try:
@@ -190,10 +218,11 @@ async def mirror(
                 raise exc
         elif pump_task.done() and not (deadline and time.monotonic() > deadline):
             if await proc.wait() != 0:
-                err = (await proc.stderr.read()).decode(errors="replace").strip()
+                await asyncio.sleep(0.2)  # let read_stderr collect FFmpeg's last words
+                err = "\n".join(telemetry.stderr_tail).strip()
                 raise RuntimeError(f"FFmpeg stopped: {err or proc.returncode}")
     finally:
-        for task in (pump_task, stop_task):
+        for task in (pump_task, stop_task, *helpers):
             task.cancel()
         if proc.returncode is None:
             proc.kill()
@@ -201,3 +230,5 @@ async def mirror(
         await session.stop()
         on_status("stopped")
         log.info("Stopped after %d frames", frames)
+        telemetry.event("stop", frames=frames)
+        telemetry.close()

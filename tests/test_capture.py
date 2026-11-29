@@ -51,3 +51,10 @@ def test_ffmpeg_command_screen_and_test_pattern():
 def test_find_nal():
     assert capture.find_nal([SPS, PPS, IDR], capture.NAL_PPS) == PPS
     assert capture.find_nal([P_FIRST], capture.NAL_SPS) is None
+
+
+def test_ffmpeg_command_debug_adds_progress_and_blackdetect():
+    plain = capture.ffmpeg_command("ffmpeg", "libx264")
+    assert "-progress" not in plain and "blackdetect" not in " ".join(plain)
+    debug = " ".join(capture.ffmpeg_command("ffmpeg", "libx264", debug=True))
+    assert "-progress pipe:2" in debug and "blackdetect=" in debug and "-loglevel level+info" in debug

@@ -9,7 +9,7 @@ import time
 import pystray
 from PIL import Image
 
-from . import logo, receivers, windows
+from . import logo, receivers, telemetry, windows
 from .session import MirrorOptions, NotPaired, mirror
 
 log = logging.getLogger(__name__)
@@ -87,7 +87,7 @@ class TrayApp:
         self.stop_event = asyncio.Event()
         self.set_state(BUSY, f"Connecting to {tv.name}…")
         try:
-            await mirror(tv, MirrorOptions(), self.stop_event,
+            await mirror(tv, MirrorOptions(debug=telemetry.debug_enabled()), self.stop_event,
                          on_status=lambda s: s == "mirroring" and self.set_state(LIVE, f"Mirroring to {tv.name}"))
         except NotPaired:
             self.notify(f"{tv.name} forgot this PC. Pick it again to re-pair.")
@@ -195,6 +195,8 @@ def run_tray() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", force=True,
                         filename=str(receivers.CONFIG_DIR / "airmirror.log"))
     logging.getLogger("pyatv").setLevel(logging.WARNING)
+    if telemetry.debug_enabled():
+        logging.getLogger("airmirror").setLevel(logging.DEBUG)
     if not windows.single_instance():
         log.info("AirMirror is already running")
         return 0

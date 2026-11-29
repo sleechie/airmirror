@@ -85,7 +85,13 @@ def ffmpeg_command(
     bitrate: str = "10M",
     monitor: int = 0,
     test_pattern: bool = False,
+    debug: bool = False,
 ) -> list[str]:
+    """Build the FFmpeg command line.
+
+    With `debug`, FFmpeg also reports encoder progress on stderr once a second (`-progress pipe:2`)
+    and flags near-black frames (`blackdetect`), which is how capture flicker shows up.
+    """
     if test_pattern:
         source = ["-re", "-f", "lavfi", "-i", f"testsrc2=size={width}x{height}:rate={fps}"]
     else:
@@ -93,8 +99,13 @@ def ffmpeg_command(
         source = ["-f", "lavfi", "-i", f"ddagrab=output_idx={monitor}:framerate={fps},hwdownload,format=bgra"]
     scale = (f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
              f"pad={width}:{height}:-1:-1,format=yuv420p")
+    if debug:
+        scale += ",blackdetect=d=0.03:pix_th=0.10"
+        logging = ["-loglevel", "level+info", "-nostats", "-stats_period", "1", "-progress", "pipe:2"]
+    else:
+        logging = ["-loglevel", "error"]
     return [
-        ffmpeg, "-hide_banner", "-loglevel", "error", *source,
+        ffmpeg, "-hide_banner", *logging, *source,
         "-vf", scale, *encoder_args(encoder, fps, bitrate),
         "-bsf:v", "dump_extra",  # repeat SPS/PPS before every keyframe
         "-f", "h264", "-",
