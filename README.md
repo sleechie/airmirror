@@ -33,7 +33,9 @@ AirMirror works with AirPlay 2 receivers that use HomeKit-style pairing and **do
 
 Requirements: Windows 10 or 11 on x64. Video is encoded on the GPU when one is available (NVIDIA NVENC, AMD AMF, Intel Quick Sync). Otherwise Windows' built-in encoder is used.
 
-**Not yet supported:** audio (the TV shows your screen but plays no sound), and capture on macOS or Linux.
+**Sound:** AirMirror also sends whatever your PC is playing (the default output device) to the TV. This is new and has not been confirmed on every receiver yet; if the TV stays silent, the video still works. To turn sound off, add `"audio": false` to `%APPDATA%\airmirror\config.json` or pass `--no-audio`.
+
+**Not yet supported:** capture on macOS or Linux.
 
 ## Command line (optional)
 
@@ -46,6 +48,8 @@ airmirror pair "Living Room TV"    # one-time pairing; type the code shown on th
 airmirror mirror                   # mirror to your paired TV (Ctrl+C stops)
 airmirror mirror --monitor 1 --fps 60 --bitrate 20M
 airmirror mirror --test            # send a test pattern instead of the screen
+airmirror mirror --no-audio        # video only
+airmirror mirror --audio-delay 40  # delay sound by 40 ms if it runs ahead of the picture
 airmirror tray                     # the same tray app as the installer
 airmirror install --startup        # add a Start Menu shortcut and start at sign-in
 ```
@@ -58,6 +62,7 @@ AirMirror talks to the TV the same way an iPhone does when it mirrors:
 2. **Pairing.** It runs HomeKit pair-setup once, with the PIN shown on the TV, and keeps the long-term keys. [pyatv](https://github.com/postlund/pyatv) handles this part.
 3. **Session.** Each time you mirror, it runs pair-verify, which encrypts the RTSP control channel with ChaCha20-Poly1305. Then it sends a `SETUP` with `isScreenMirroringSession` and a second `SETUP` for a type-110 (screen) stream. It also runs an NTP responder so the TV can sync clocks.
 4. **Video.** FFmpeg captures the desktop (Desktop Duplication API) and encodes low-latency H.264. Each frame goes over TCP behind a 128-byte header, sealed with ChaCha20-Poly1305 using a key derived from the pair-verify secret.
+5. **Audio.** A WASAPI loopback capture (through miniaudio, which pyatv already uses) records the PC's output as 44.1 kHz 16-bit stereo. A third `SETUP` adds a type-96 realtime audio stream, and the sound goes to the TV as encrypted RTP over UDP. Sync packets tie the audio's RTP clock to the same NTP clock the video timestamps use, so picture and sound line up.
 
 The packet-level details are in [docs/PROTOCOL.md](docs/PROTOCOL.md).
 

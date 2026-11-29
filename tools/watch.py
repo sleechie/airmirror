@@ -109,6 +109,11 @@ class TelemetryRules:
         if drop > self.last_drop:
             emit("ENCODER", f"FFmpeg dropped {drop - self.last_drop} frames (total {drop})")
         self.last_drop = drop
+        if "audio_pps" in rec:
+            if rec["audio_err"]:
+                emit("AUDIO", f"{rec['audio_err']} audio send errors this second (TV not taking audio packets?)")
+            if warm and rec["audio_pps"] < 100:
+                emit("AUDIO", f"only {rec['audio_pps']} audio packets/s (expect ~125); capture paused or silent")
 
         if time.monotonic() - self.last_summary > SUMMARY_EVERY and self.window_stats:
             s = self.window_stats
@@ -139,6 +144,8 @@ class TelemetryRules:
             emit("SESSION", f"mirroring stopped after {rec.get('frames')} frames")
         elif kind == "feedback_failed":
             emit("NET", f"TV stopped answering feedback: {rec.get('error')}")
+        elif kind == "audio_failed":
+            emit("AUDIO", f"audio stream not set up, video only: {rec.get('error')}")
 
 
 def _num(value) -> float | None:

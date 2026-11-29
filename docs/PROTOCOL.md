@@ -65,4 +65,33 @@ Each packet is a 128-byte header followed by its payload. All integers are littl
   * the 16-byte tag is appended to the ciphertext
 * **Heartbeat**: a header with type 2, no payload, about once per second.
 
+## Audio stream (type 96)
+
+After the screen stream is up (and `RECORD` has been sent), a third `SETUP` on the same RTSP session adds realtime audio. The fields and packet layout follow pyatv's AirPlay 2 audio sender (`pyatv/protocols/raop/protocols/airplayv2.py`), which streams to real receivers. `usingScreen` marks the stream as part of the mirroring session.
+
+```
+streams: [{ type: 96, ct: 1, audioFormat: 0x800,        # PCM 44100/16/2   (ALAC: ct 2, audioFormat 0x40000)
+            spf: 352, sr: 44100, audioMode: "default", isMedia: true, usingScreen: true,
+            controlPort: <our UDP port>, latencyMin: <latencyMs in frames>, latencyMax: 88200,
+            shk: <32 random bytes>, streamConnectionID: <RTSP session id>, supportsDynamicStreamID: false }]
+```
+
+The codec is picked from the `audioFormats` entry for type 96 in the session `SETUP` reply's `info` (`audioInputFormats` bitmask): PCM if bit `0x800` is set, else ALAC if `0x40000` is set. ALAC is sent as uncompressed ("escape") frames, so no encoder is needed. The reply is `streams: [{ type: 96, dataPort, controlPort }]`, both UDP.
+
+**Audio packets** go to `dataPort`, one per 352 frames (about 125 per second):
+
+| bytes | field |
+| --- | --- |
+| 0 | `0x80` |
+| 1 | `0x60`, or `0xE0` on the first packet |
+| 2-3 | sequence number, uint16 BE |
+| 4-7 | RTP timestamp (in samples), uint32 BE |
+| 8-11 | SSRC (the `streamConnectionID`), uint32 BE |
+| 12- | payload sealed with ChaCha20-Poly1305: key = `shk`, nonce = `00 00 00 00` + 64-bit LE packet counter, associated data = bytes 4-11 |
+| last 24 | the 16-byte tag, then the 8-byte counter |
+
+PCM payloads are big-endian signed 16-bit, interleaved left/right.
+
+**Sync packets** go to the receiver's `controlPort` once a second: `0x90` (first) or `0x80`, `0xD4`, `00 07`, then `rtp_now - latency`, the NTP time (seconds, fraction) and `rtp_now`, all BE. They say that RTP time `rtp_now - latency` is playing at that NTP time. AirMirror stamps each sample with the RTP time of the moment it was captured, so the TV plays it `latency` later. That is the same NTP clock (our timing responder) the video timestamps use. If capture drifts more than 40 ms from the wall clock, for example after a stretch of silence, the sample counter is re-anchored. The receiver can ask for lost packets with a `0x55` request on the control port; the reply is `80 D6 <seq>` followed by the original packet.
+
 Receivers that require FairPlay take a different path. There, the video key is `SHA-512("AirPlayStreamKey<id>" + aeskey)[:16]` with AES-128-CTR, where `aeskey` comes from the FairPlay-wrapped `ekey`. UxPlay documents that path.
